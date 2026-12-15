@@ -2,6 +2,26 @@
 
 Una sección `## <PackageId> <versión>` por paquete y versión; los workflows de release la buscan por ese par.
 
+## ElRoso.Commons.AspNetCore 2.2.1
+
+- Fija `Microsoft.Bcl.Cryptography` en 10.0.16 como dependencia para corregir GHSA-jhxf-6qff-p2jg en consumidores NuGet.
+
+## ElRoso.Commons.AzureAD 2.0.4
+
+- Sin cambios propios: resuelve `Microsoft.Bcl.Cryptography` 10.0.16 por el pin de seguridad.
+
+## ElRoso.Commons.OpenApi 1.0.1
+
+- Sin cambios propios: se republica por la actualización de `ElRoso.Commons.AspNetCore` 2.2.1.
+
+## ElRoso.Commons.Swagger 2.0.4
+
+- Sin cambios propios: se republica por la actualización de `ElRoso.Commons.AspNetCore` 2.2.1.
+
+## ElRoso.Commons 2029.3.1
+
+- El metapaquete referencia las versiones con el parche de seguridad de `Microsoft.Bcl.Cryptography` de AspNetCore, AzureAD, OpenApi y Swagger.
+
 ## ElRoso.Commons.Smtp 1.0.0
 
 - Paquete para enviar correos por SMTP con `System.Net.Mail`. Su única dependencia de Commons es `ElRoso.Commons.Core`.

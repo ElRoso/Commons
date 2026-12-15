@@ -425,6 +425,7 @@ cierra; `CentralPackageTransitivePinningEnabled`).
 | --- | --- | --- |
 | Familia `Microsoft.Kiota` (7 paquetes) | 2.2.0 | CVE-2026-44503 (GHSA-7j59-v9qr-6fq9): fuga de headers `Cookie`/`Proxy-Authorization` en redirects cross-host; la familia 2.x incluye el fix |
 | `Microsoft.OpenApi` | 2.13.1 | GHSA-v5pm-xwqc-g5wc: referencia circular de schema corta el parseo; piso de `Microsoft.AspNetCore.OpenApi` 10.0.15 |
+| `Microsoft.Bcl.Cryptography` | 10.0.16 | GHSA-jhxf-6qff-p2jg: denegación de servicio al validar JSON o CBOR |
 | `System.Security.Cryptography.Xml` | 10.0.15 | GHSA-r955-8q5j-3h83, GHSA-7hqp-7c5m-4vq6, GHSA-c399-9853-6jmj |
 | `System.Security.Cryptography.Pkcs` | 10.0.15 | GHSA-846f-f764-76mx |
 

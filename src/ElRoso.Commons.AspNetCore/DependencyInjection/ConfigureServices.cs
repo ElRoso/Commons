@@ -138,23 +138,15 @@ namespace ElRoso.DependencyInjection
         {
             var allowedOrigins = configuration.GetSection("Cors:AllowedOrigins").Get<string[]>();
 
-            // Sin orígenes configurados fuera de Development avisa en Warning y permite cualquier origen.
-            if (allowedOrigins is not { Length: > 0 })
+            var environment = services
+                .FirstOrDefault(d => d.ServiceType == typeof(IHostEnvironment)
+                    || d.ServiceType == typeof(Microsoft.AspNetCore.Hosting.IWebHostEnvironment))?
+                .ImplementationInstance as IHostEnvironment;
+            var isDevelopment = environment?.IsDevelopment() == true;
+
+            if (allowedOrigins is not { Length: > 0 } && !isDevelopment)
             {
-                var environment = services
-                    .FirstOrDefault(d => d.ServiceType == typeof(IHostEnvironment)
-                        || d.ServiceType == typeof(Microsoft.AspNetCore.Hosting.IWebHostEnvironment))?
-                    .ImplementationInstance as IHostEnvironment;
-
-                var isDevelopment = environment?.EnvironmentName is null
-                    || string.Equals(environment.EnvironmentName, Environments.Development, StringComparison.OrdinalIgnoreCase);
-
-                if (!isDevelopment)
-                {
-                    logger?.LogWarning(
-                        "CORS: 'Cors:AllowedOrigins' is not configured in environment '{Environment}', so ANY origin is allowed. Set it before this reaches production.",
-                        environment!.EnvironmentName);
-                }
+                logger?.LogWarning("CORS: 'Cors:AllowedOrigins' is not configured. Cross-origin requests are denied.");
             }
 
             services.AddCors(c =>
@@ -169,9 +161,8 @@ namespace ElRoso.DependencyInjection
                         {
                             policy.WithOrigins(allowedOrigins);
                         }
-                        else
+                        else if (isDevelopment)
                         {
-                            // Fallback: permite cualquier origen (solo adecuado para Desarrollo).
                             policy.AllowAnyOrigin();
                         }
                     });
@@ -187,16 +178,19 @@ namespace ElRoso.DependencyInjection
         [Obsolete("Use AddCorsCustom(services, configuration) and configure Cors:AllowedOrigins in appsettings.")]
         public static IServiceCollection AddEnableAllCors(this IServiceCollection services)
         {
-            services.AddCors(c =>
+            var environment = services
+                .FirstOrDefault(d => d.ServiceType == typeof(IHostEnvironment)
+                    || d.ServiceType == typeof(Microsoft.AspNetCore.Hosting.IWebHostEnvironment))?
+                .ImplementationInstance as IHostEnvironment;
+
+            services.AddCors(c => c.AddPolicy("EnableAllCors", policy =>
             {
-                c.AddPolicy(
-                    "EnableAllCors",
-                    options =>
-                    options
-                    .AllowAnyHeader()
-                    .AllowAnyMethod()
-                    .AllowAnyOrigin());
-            });
+                policy.AllowAnyHeader().AllowAnyMethod();
+                if (environment?.IsDevelopment() == true)
+                {
+                    policy.AllowAnyOrigin();
+                }
+            }));
 
             return services;
         }

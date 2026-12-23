@@ -210,9 +210,9 @@ public class ElRosoRepositoryBaseTests : IDisposable
         await this.sut.AddAsync(BuildEntity("c1@test.com"));
         await this.sut.AddAsync(BuildEntity("c2@test.com"));
 
-        // Invalidate cache to guarantee a cold-cache scenario.
-        // Invalidar caché para garantizar el escenario de caché frío.
-        this.cache.Remove(typeof(TestEntity).Name);
+        var accessor = new Mock<IHttpContextAccessor>().Object;
+        var cached = new CappedRepository(this.dbContext, BuildConfiguration(cacheEnabled: true), accessor, NullLogger.Instance, this.cache);
+        this.cache.Remove(cached.KeyNameCache);
 
         const int concurrency = 20;
         var barrier = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -221,7 +221,7 @@ public class ElRosoRepositoryBaseTests : IDisposable
             .Select(_ => Task.Run(async () =>
             {
                 await barrier.Task;
-                return await this.sut.GetAsync();
+                return await cached.GetAsync();
             }))
             .ToList();
 
@@ -245,6 +245,47 @@ public class ElRosoRepositoryBaseTests : IDisposable
         }
 
         protected override int MaxRecordsLimit => 3;
+
+        protected override string CacheScope => "global";
+    }
+
+    [Fact]
+    public async Task GetAsync_WithoutExplicitScope_DoesNotCache()
+    {
+        var accessor = new Mock<IHttpContextAccessor>().Object;
+        var repository = new TestRepository(this.dbContext, BuildConfiguration(cacheEnabled: true), accessor, this.cache);
+
+        await repository.GetAsync();
+
+        Assert.False(this.cache.TryGetValue(repository.KeyNameCache, out _));
+    }
+
+    [Fact]
+    public async Task AddAsync_InvalidatesAllScopesForTheEntity()
+    {
+        var accessor = new Mock<IHttpContextAccessor>().Object;
+        var config = BuildConfiguration(cacheEnabled: true);
+        var first = new ScopedRepository(this.dbContext, config, accessor, this.cache, "first");
+        var second = new ScopedRepository(this.dbContext, config, accessor, this.cache, "second");
+        await first.AddAsync(BuildEntity("first@tenant.com"));
+        Assert.Single(await second.GetAsync());
+
+        await first.AddAsync(BuildEntity("second@tenant.com"));
+
+        Assert.Equal(2, (await second.GetAsync()).Count());
+    }
+
+    private sealed class ScopedRepository : ElRosoRepositoryBase<TestEntity>
+    {
+        private readonly string scope;
+
+        public ScopedRepository(DbContext context, IConfiguration configuration, IHttpContextAccessor accessor, IMemoryCache cache, string scope)
+            : base(context, configuration, accessor, NullLogger.Instance, cache)
+        {
+            this.scope = scope;
+        }
+
+        protected override string CacheScope => this.scope;
     }
 
     private static IConfiguration BuildConfiguration(bool cacheEnabled) =>
@@ -320,6 +361,30 @@ public class ElRosoRepositoryBaseTests : IDisposable
         await sut.GetAsync();
 
         Assert.True(this.cache.TryGetValue(sut.KeyNameCache, out _));
+    }
+
+    [Fact]
+    public async Task GetAsync_WhenCachingIsDisabled_DoesNotReadExistingEntries()
+    {
+        this.cache.Set(this.sut.KeyNameCache, new List<TestEntity> { BuildEntity("other@tenant.com") });
+
+        Assert.Empty(await this.sut.GetAsync());
+    }
+
+    [Fact]
+    public async Task GetAsync_WhenContextsDiffer_DoesNotShareCachedEntities()
+    {
+        var accessor = new Mock<IHttpContextAccessor>().Object;
+        var config = BuildConfiguration(cacheEnabled: true);
+        var first = new ScopedRepository(this.dbContext, config, accessor, this.cache, "first");
+        var options = new DbContextOptionsBuilder<TestDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        using var otherContext = new TestDbContext(options);
+        var second = new ScopedRepository(otherContext, config, accessor, this.cache, "second");
+        await first.AddAsync(BuildEntity("first@tenant.com"));
+        await first.GetAsync();
+
+        Assert.Empty(await second.GetAsync());
     }
 
     [Fact]

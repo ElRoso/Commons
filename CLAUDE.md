@@ -336,9 +336,8 @@ versionado.
 > minutos. `AddMemoryCacheCustom()` registra `DbCacheConfigurationCheck`: **Warning** al arrancar si la
 > cache está encendida con `DbCacheReplicas > 1`, **Information** con una sola réplica.
 
-> ⚠️ **El fallback abierto de CORS no rompe el arranque.** Sin `Cors:AllowedOrigins` (ausente o vacío),
-> `AddCorsCustom` permite cualquier origen y fuera de Development solo avisa en Warning; no lanza. Un
-> despliegue que olvida la clave arranca abierto.
+> **CORS, caché SQL y SMTP:** Ver las condiciones de configuración y el contrato de `CacheScope`
+> en [README.md](README.md).
 
 ---
 
@@ -360,7 +359,7 @@ private static readonly EncryptionHelper Sut = new(workFactor: 4);
 1. **Nunca instanciar `MongoClient` dentro de un repositorio**: inyectar `IMongoDatabase`.
 2. **Nunca instanciar `EncryptionHelper` ni `Argon2idPasswordHasher` por request**: inyectar el Singleton.
 3. **Nunca llamar `GetAsync()` sin filtro sobre tablas o colecciones grandes**: `GetPageAsync` / `GetAllInPaginationAsync` (SQL), `GetPageAsync` / `GetAsync(filtro)` (Mongo). Los dos topean en 10.000 y avisan en Warning.
-4. **Updates de 1-2 campos con `ExecuteUpdateAsync`** desde el DAO derivado, invalidando la cache a mano (`this.memoryCache.Remove(this.KeyNameCache)`): la base no se entera de esa escritura.
+4. **Updates de 1-2 campos con `ExecuteUpdateAsync`** desde el DAO derivado, invalidando la cache a mano (`this.InvalidateCache()`): la base no se entera de esa escritura.
 5. **Toda operación NoSQL es `async`.**
 6. **`GetAllInPaginationAsync` y `GetPageAsync` requieren `OrderBy`**: no quitarlo en overrides.
 7. **La librería no incluye `UserEntity`, `UserDAO` ni `UserService`**: cada consumidor define el suyo extendiendo `BaseEntity` y `ElRosoRepositoryBase<T>`.

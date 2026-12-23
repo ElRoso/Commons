@@ -187,7 +187,10 @@ El consumidor mínimo compilado en el CI está en [`samples/Minimal`](samples/Mi
 > Information que dice la suposición, para que la lea quien escale. La mitigación es
 > `DbCacheIsEnabled: false`.
 
-> **CORS:** Si `Cors:AllowedOrigins` está ausente o vacío, la política permite cualquier origen. Solo usar en Development: fuera de Development no rompe el arranque y solo escribe un Warning.
+> **CORS:** Configurá `Cors:AllowedOrigins` con los orígenes permitidos. Si está ausente o vacío,
+> `AddCorsCustom` permite cualquier origen solo en Development cuando identifica el entorno del host.
+> En otros entornos, o si no puede identificarlo, deniega las solicitudes entre orígenes.
+> `AddEnableAllCors` está obsoleto y solo permite cualquier origen en Development.
 
 > **JWT y Docker:** `RequireHttpsMetadata` está en `false` por defecto. Cuando el API corre detrás de un reverse proxy (nginx, Traefik, Azure API Gateway) que termina HTTPS, esto es correcto. En exposición directa, habilitar `UseHttps: true` en appsettings.
 
@@ -269,9 +272,16 @@ var (items, total) = await dao.GetPageAsync(page: 1, pageSize: 20);
 >         .Where(e => e.Id == id)
 >         .ExecuteUpdateAsync(s => s.SetProperty(e => e.Precio, precio), ct);
 >
->     this.memoryCache.Remove(this.KeyNameCache);
+>     this.InvalidateCache();
 > }
 > ```
+
+> **Caché SQL:** `DbCacheIsEnabled` habilita la caché únicamente si el DAO sobrescribe
+> `CacheScope` con un ámbito no vacío. El valor predeterminado es `null` y omite la caché.
+> El ámbito debe identificar la base de datos y el contexto de autorización que determinan los
+> resultados, incluidos tenant y permisos cuando corresponda. Usá valores confiables del servidor.
+> Para escrituras fuera de los métodos base, llamá a `InvalidateCache()` después de guardar.
+> La invalidación abarca todos los ámbitos de la entidad en el proceso.
 
 > ⚠️ `GetAsync()` sin filtro trae **como máximo 10 000 registros**. Si la tabla tiene más, el
 > resultado se trunca, queda un **Warning en el log** y **no se cachea** (cachear un resultado
@@ -611,6 +621,10 @@ await smtpMailService.SendAsync(new EmailRequest
 }, cancellationToken);
 // appsettings: SmtpClient:Host, Port, UserName, Password, EnableSsl, From, DisplayName, ReplyTo
 ```
+
+SMTP exige TLS de forma predeterminada (`SmtpClient:EnableSsl` vale `true` si falta).
+Solo se permite `EnableSsl: false` en Development, sin credenciales y con
+`SmtpClient:AllowInsecureTransport: true`. Las credenciales requieren TLS en todos los entornos.
 
 El remitente de SMTP sale de `SmtpClient:From` o, si esa clave falta, de `SmtpClient:UserName`.
 La propiedad `EmailRequest.FromAddress` permite indicar el remitente para Graph.

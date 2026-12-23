@@ -6,6 +6,7 @@ using ElRoso.Services;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 
 public class SmtpMailServiceTests
 {
@@ -20,6 +21,61 @@ public class SmtpMailServiceTests
             () => service.SendAsync(new EmailRequest(), cancellation.Token));
 
         Assert.Equal(cancellation.Token, exception.CancellationToken);
+    }
+
+    [Theory]
+    [InlineData("false")]
+    public async Task SendAsync_WithCredentialsAndTlsDisabled_RejectsBeforeConnecting(string? enableSsl)
+    {
+        var configuration = CreateConfiguration(new Dictionary<string, string?>
+        {
+            ["SmtpClient:Host"] = "127.0.0.1",
+            ["SmtpClient:Port"] = "1",
+            ["SmtpClient:From"] = "sender@example.com",
+            ["SmtpClient:UserName"] = "account@example.com",
+            ["SmtpClient:Password"] = "test-password",
+            ["SmtpClient:EnableSsl"] = enableSsl,
+        });
+        var service = new SmtpMailService(configuration, NullLogger<SmtpMailService>.Instance);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.SendAsync(new EmailRequest
+        {
+            Recipients = ["recipient@example.com"],
+        }));
+    }
+
+    [Fact]
+    public void GetEnableSsl_WithoutConfiguration_RequiresTls()
+    {
+        var service = new SmtpMailService(CreateConfiguration(), NullLogger<SmtpMailService>.Instance);
+
+        Assert.True(service.GetEnableSsl());
+    }
+
+    [Fact]
+    public void GetEnableSsl_WithoutTlsInProduction_Rejects()
+    {
+        var service = new SmtpMailService(CreateConfiguration(new()
+        {
+            ["SmtpClient:EnableSsl"] = "false",
+            ["SmtpClient:AllowInsecureTransport"] = "true",
+        }), NullLogger<SmtpMailService>.Instance);
+
+        Assert.Throws<InvalidOperationException>(() => service.GetEnableSsl());
+    }
+
+    [Fact]
+    public void GetEnableSsl_WithExplicitDevelopmentException_AllowsUnauthenticatedTransport()
+    {
+        var environment = new Mock<Microsoft.Extensions.Hosting.IHostEnvironment>();
+        environment.SetupGet(e => e.EnvironmentName).Returns("Development");
+        var service = new SmtpMailService(CreateConfiguration(new()
+        {
+            ["SmtpClient:EnableSsl"] = "false",
+            ["SmtpClient:AllowInsecureTransport"] = "true",
+        }), NullLogger<SmtpMailService>.Instance, environment.Object);
+
+        Assert.False(service.GetEnableSsl());
     }
 
     [Theory]

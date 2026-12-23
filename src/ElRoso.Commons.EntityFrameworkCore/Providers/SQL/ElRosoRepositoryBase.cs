@@ -14,7 +14,6 @@ namespace ElRoso.Providers.SQL
     using Microsoft.Extensions.Caching.Memory;
     using Microsoft.Extensions.Configuration;
     using Microsoft.Extensions.Logging;
-    using System.Collections.Concurrent;
     using System.Collections.Generic;
     using System.Linq;
     using System.Threading;
@@ -22,7 +21,6 @@ namespace ElRoso.Providers.SQL
     public class ElRosoRepositoryBase<TEntity> : IElRosoRepositoryBase<TEntity>
         where TEntity : BaseEntity
     {
-        private const string LogMsgCacheRemove = "{Repo}: Removing data for key '{Key}' from cache.";
         private const string LogMsgDbWritten = "{Repo}: '{Count}' entries written to the database.";
 
         /// <summary>
@@ -42,19 +40,16 @@ namespace ElRoso.Providers.SQL
         // sin saltarse la clase base por completo.
         protected readonly DbContext Context;
 
-        // Cache key and options are the same for all instances of the same TEntity type.
-        // La clave y opciones de caché son iguales para todas las instancias del mismo tipo TEntity.
-        private static readonly string StaticKeyNameCache = typeof(TEntity).Name;
-
         private static readonly MemoryCacheEntryOptions StaticCacheEntryOptions =
             new MemoryCacheEntryOptions()
             .SetAbsoluteExpiration(TimeSpan.FromMinutes(20))
             .SetSlidingExpiration(TimeSpan.FromMinutes(2))
             .SetPriority(CacheItemPriority.Normal);
 
-        // One semaphore per cache key — prevents thundering herd on cold cache.
-        // Un semáforo por clave — evita thundering herd cuando el caché está frío.
-        private static readonly ConcurrentDictionary<string, SemaphoreSlim> CacheLocks = new();
+        private static readonly SemaphoreSlim[] CacheLocks =
+            Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+
+        private static long cacheGeneration;
 
         private readonly IHttpContextAccessor httpContextAccessor;
         private readonly ILogger logger;
@@ -73,17 +68,28 @@ namespace ElRoso.Providers.SQL
                 && configuration.GetValue<bool>("DbCacheIsEnabled");
         }
 
-        public string KeyNameCache { get => StaticKeyNameCache; }
+        public string KeyNameCache =>
+            $"{typeof(TEntity).AssemblyQualifiedName}|{this.Context.GetType().AssemblyQualifiedName}|{Interlocked.Read(ref cacheGeneration)}|{this.CacheScope}";
+
+        // Invalida las entradas de todos los ámbitos de esta entidad.
+        protected void InvalidateCache()
+        {
+            var key = this.KeyNameCache;
+            Interlocked.Increment(ref cacheGeneration);
+            this.memoryCache.Remove(key);
+        }
+
+        // Identifica la base y los permisos de la consulta o indica que no se debe usar caché.
+        protected virtual string? CacheScope => null;
 
         public MemoryCacheEntryOptions MemoryCacheEntryOptions => StaticCacheEntryOptions;
 
         /// <summary>
-        /// Returns a per-key SemaphoreSlim shared across all repo instances.
-        /// Used to prevent thundering herd on cache misses.
-        /// Devuelve un SemaphoreSlim por clave compartido entre todas las instancias del repo.
+        /// Devuelve un semáforo compartido para limitar consultas simultáneas por clave.
         /// </summary>
         /// <returns></returns>
-        protected static SemaphoreSlim GetCacheLock(string key) => CacheLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
+        protected static SemaphoreSlim GetCacheLock(string key) =>
+            CacheLocks[(uint)StringComparer.Ordinal.GetHashCode(key) % (uint)CacheLocks.Length];
 
         public CurrentUser? CurrentUser => this.GetContextItem("currentUser").HasValue() ? (CurrentUser)this.GetContextItem("currentUser")! : null;
 
@@ -112,10 +118,8 @@ namespace ElRoso.Providers.SQL
 
             this.DisplayStates(this.Context.ChangeTracker.Entries());
 
-            this.logger.LogInformation(LogMsgCacheRemove, this.GetType().Name, this.KeyNameCache);
-            this.memoryCache.Remove(this.KeyNameCache);
-
             var i = await this.Context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            this.InvalidateCache();
             this.logger.LogInformation(LogMsgDbWritten, this.GetType().Name, i);
 
             // After SaveChangesAsync, EF Core has populated all DB-generated values (NEWID, defaults)
@@ -144,10 +148,8 @@ namespace ElRoso.Providers.SQL
 
             this.DisplayStates(this.Context.ChangeTracker.Entries());
 
-            this.logger.LogInformation(LogMsgCacheRemove, this.GetType().Name, this.KeyNameCache);
-            this.memoryCache.Remove(this.KeyNameCache);
-
             var i = await this.Context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            this.InvalidateCache();
             this.logger.LogInformation(LogMsgDbWritten, this.GetType().Name, i);
             return i;
         }
@@ -210,72 +212,60 @@ namespace ElRoso.Providers.SQL
 
         public async Task<IEnumerable<TEntity>> GetAsync(CancellationToken cancellationToken = default)
         {
-            // Fast path: cache hit — no lock needed.
-            // Camino rápido: hit de caché — sin lock necesario.
-            if (this.memoryCache.TryGetValue(this.KeyNameCache, out List<TEntity>? valuesCache))
+            if (!this.CacheIsEnabled || string.IsNullOrWhiteSpace(this.CacheScope))
             {
-                this.logger.LogInformation("{Repo}: Returning data for key '{Key}' from the cache.", this.GetType().Name, this.KeyNameCache);
+                return (await this.LoadAllAsync(cancellationToken).ConfigureAwait(false)).Values;
+            }
+
+            var key = this.KeyNameCache;
+            if (this.memoryCache.TryGetValue(key, out List<TEntity>? valuesCache))
+            {
                 return valuesCache!;
             }
 
-            // Slow path: acquire per-key lock to prevent thundering herd.
-            // Camino lento: adquirir lock por clave para evitar thundering herd.
-            var semaphore = GetCacheLock(this.KeyNameCache);
+            var semaphore = GetCacheLock(key);
             await semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                // Double-check: another thread may have populated the cache while we waited.
-                // Double-check: otro hilo pudo haber llenado el caché mientras esperábamos.
-                if (this.memoryCache.TryGetValue(this.KeyNameCache, out valuesCache))
+                if (this.memoryCache.TryGetValue(key, out valuesCache))
                 {
-                    this.logger.LogInformation("{Repo}: Returning data for key '{Key}' from the cache (post-lock).", this.GetType().Name, this.KeyNameCache);
                     return valuesCache!;
                 }
 
-                this.logger.LogInformation("{Repo}: Cache for key '{Key}' lost. Getting from database.", this.GetType().Name, this.KeyNameCache);
-
-                // EN: Ask for one row beyond the cap. That extra row is how we know the table had
-                //     more to give — the cap used to cut in silence, so a table of 10.001 rows
-                //     returned 10.000 and nobody found out.
-                // ES: Se pide una fila más que el tope. Esa fila de más es cómo sabemos que la tabla
-                //     tenía más para dar — el tope cortaba en silencio, así que una tabla de 10.001
-                //     filas devolvía 10.000 y nadie se enteraba.
-                var limit = this.MaxRecordsLimit;
-                var valuesDatabase = await this.Context
-                    .Set<TEntity>()
-                    .AsNoTracking()
-                    .Take(limit + 1)
-                    .ToListAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
-
-                var truncated = valuesDatabase.Count > limit;
-                if (truncated)
+                var (values, truncated) = await this.LoadAllAsync(cancellationToken).ConfigureAwait(false);
+                if (!truncated)
                 {
-                    valuesDatabase.RemoveAt(valuesDatabase.Count - 1);
-
-                    this.logger.LogWarning(
-                        "{Repo}: '{Entity}' has more rows than the safety cap of {Limit} — the result was truncated. Use GetPageAsync instead.",
-                        this.GetType().Name,
-                        typeof(TEntity).Name,
-                        limit);
+                    this.memoryCache.Set(key, values, StaticCacheEntryOptions);
                 }
 
-                // EN: A truncated result is never cached: it would serve the same incomplete answer
-                //     for 20 minutes as if it were the whole table.
-                // ES: Un resultado truncado nunca se cachea: serviría la misma respuesta incompleta
-                //     durante 20 minutos como si fuera la tabla entera.
-                if (this.CacheIsEnabled && !truncated)
-                {
-                    this.logger.LogInformation("{Repo}: Setting Cache for key '{Key}'.", this.GetType().Name, this.KeyNameCache);
-                    this.memoryCache.Set(this.KeyNameCache, valuesDatabase, StaticCacheEntryOptions);
-                }
-
-                this.logger.LogInformation("{Repo}: Returning data for key '{Key}' from the database.", this.GetType().Name, this.KeyNameCache);
-                return valuesDatabase;
+                return values;
             }
             finally
             {
                 semaphore.Release();
             }
+        }
+
+        private async Task<(List<TEntity> Values, bool Truncated)> LoadAllAsync(CancellationToken cancellationToken)
+        {
+            var limit = this.MaxRecordsLimit;
+            var values = await this.Context.Set<TEntity>()
+                .AsNoTracking()
+                .Take(limit + 1)
+                .ToListAsync(cancellationToken).ConfigureAwait(false);
+
+            var truncated = values.Count > limit;
+            if (truncated)
+            {
+                values.RemoveAt(values.Count - 1);
+                this.logger.LogWarning(
+                    "{Repo}: '{Entity}' has more rows than the safety cap of {Limit} — the result was truncated. Use GetPageAsync instead.",
+                    this.GetType().Name,
+                    typeof(TEntity).Name,
+                    limit);
+            }
+
+            return (values, truncated);
         }
 
         public async Task<IEnumerable<TEntity>> GetAllInPaginationAsync(int page, int pageSize, CancellationToken cancellationToken = default)
@@ -349,10 +339,8 @@ namespace ElRoso.Providers.SQL
 
             this.DisplayStates(this.Context.ChangeTracker.Entries());
 
-            this.logger.LogInformation(LogMsgCacheRemove, this.GetType().Name, this.KeyNameCache);
-            this.memoryCache.Remove(this.KeyNameCache);
-
             var i = await this.Context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            this.InvalidateCache();
             this.logger.LogInformation(LogMsgDbWritten, this.GetType().Name, i);
 
             // Return the entity directly — it already has all updated field values set above.
@@ -395,10 +383,8 @@ namespace ElRoso.Providers.SQL
 
             this.DisplayStates(this.Context.ChangeTracker.Entries());
 
-            this.logger.LogInformation(LogMsgCacheRemove, this.GetType().Name, this.KeyNameCache);
-            this.memoryCache.Remove(this.KeyNameCache);
-
             var i = await this.Context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            this.InvalidateCache();
             this.logger.LogInformation(LogMsgDbWritten, this.GetType().Name, i);
             return i;
         }
@@ -410,10 +396,8 @@ namespace ElRoso.Providers.SQL
 
             this.DisplayStates(this.Context.ChangeTracker.Entries());
 
-            this.logger.LogInformation(LogMsgCacheRemove, this.GetType().Name, this.KeyNameCache);
-            this.memoryCache.Remove(this.KeyNameCache);
-
             var i = await this.Context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            this.InvalidateCache();
             this.logger.LogInformation(LogMsgDbWritten, this.GetType().Name, i);
             return i;
         }
@@ -429,10 +413,8 @@ namespace ElRoso.Providers.SQL
 
             this.DisplayStates(this.Context.ChangeTracker.Entries());
 
-            this.logger.LogInformation(LogMsgCacheRemove, this.GetType().Name, this.KeyNameCache);
-            this.memoryCache.Remove(this.KeyNameCache);
-
             var i = await this.Context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            this.InvalidateCache();
             this.logger.LogInformation(LogMsgDbWritten, this.GetType().Name, i);
             return i;
         }

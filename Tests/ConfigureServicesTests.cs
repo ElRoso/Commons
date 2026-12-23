@@ -83,6 +83,36 @@ public class ConfigureServicesTests
         VerifyWarned(logger, Times.Never());
     }
 
+    [Theory]
+    [InlineData("Production", false)]
+    [InlineData("Staging", false)]
+    [InlineData("Development", true)]
+    public async Task AddCorsCustom_WithoutOrigins_RestrictsNonDevelopment(string environmentName, bool allowed)
+    {
+        var (services, logger) = BuildServices(environmentName);
+        services.AddCorsCustom(BuildConfiguration(), logger.Object);
+        using var provider = services.BuildServiceProvider();
+        var policies = provider.GetRequiredService<Microsoft.AspNetCore.Cors.Infrastructure.ICorsPolicyProvider>();
+        var policy = await policies.GetPolicyAsync(new Microsoft.AspNetCore.Http.DefaultHttpContext(), "EnableAllCors");
+
+        Assert.NotNull(policy);
+        Assert.Equal(allowed, policy.AllowAnyOrigin || policy.IsOriginAllowed("https://untrusted.example"));
+    }
+
+    [Fact]
+    public async Task AddCorsCustom_WithOrigins_OnlyAllowsConfiguredOrigins()
+    {
+        var (services, logger) = BuildServices("Production");
+        services.AddCorsCustom(BuildConfiguration("https://mi-app.com"), logger.Object);
+        using var provider = services.BuildServiceProvider();
+        var policies = provider.GetRequiredService<Microsoft.AspNetCore.Cors.Infrastructure.ICorsPolicyProvider>();
+        var policy = await policies.GetPolicyAsync(new Microsoft.AspNetCore.Http.DefaultHttpContext(), "EnableAllCors");
+
+        Assert.NotNull(policy);
+        Assert.True(policy.IsOriginAllowed("https://mi-app.com"));
+        Assert.False(policy.IsOriginAllowed("https://untrusted.example"));
+    }
+
     [Fact]
     public void AddCorsCustom_WithoutALogger_StillRegistersThePolicy()
     {

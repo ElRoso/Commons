@@ -70,6 +70,24 @@ public class ElRosoRepositoryBaseTests : IDisposable
     };
 
     [Fact]
+    public async Task GetAsync_ReturnsEntitiesOrderedById()
+    {
+        var ids = new[] { 3, 1, 2 }.Select(n => new Guid(n, 0, 0, new byte[8])).ToArray();
+        foreach (var id in ids)
+        {
+            var entity = BuildEntity();
+            entity.Id = id;
+            this.dbContext.Add(entity);
+        }
+
+        await this.dbContext.SaveChangesAsync();
+
+        var result = await this.sut.GetAsync();
+
+        Assert.Equal(ids.Order(), result.Select(e => e.Id));
+    }
+
+    [Fact]
     public async Task AddAsync_PersistsEntity()
     {
         var entity = BuildEntity();

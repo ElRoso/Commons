@@ -251,6 +251,7 @@ namespace ElRoso.Providers.SQL
             var limit = this.MaxRecordsLimit;
             var values = await this.Context.Set<TEntity>()
                 .AsNoTracking()
+                .OrderBy(e => e.Id)
                 .Take(limit + 1)
                 .ToListAsync(cancellationToken).ConfigureAwait(false);
 

@@ -2,6 +2,14 @@
 
 Una sección `## <PackageId> <versión>` por paquete y versión; los workflows de release la buscan por ese par.
 
+## ElRoso.Commons.EntityFrameworkCore 1.0.5
+
+- `ElRosoRepositoryBase.GetAsync()` ordena por `Id` antes de aplicar el tope de filas.
+
+## ElRoso.Commons 2029.3.2
+
+- Referencia `ElRoso.Commons.EntityFrameworkCore` 1.0.5.
+
 ## ElRoso.Commons.AspNetCore 2.2.1
 
 - Fija `Microsoft.Bcl.Cryptography` en 10.0.16 como dependencia para corregir GHSA-jhxf-6qff-p2jg en consumidores NuGet.
